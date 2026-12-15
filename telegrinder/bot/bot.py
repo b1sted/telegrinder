@@ -1,3 +1,4 @@
+import asyncio
 import typing
 
 from telegrinder.api.api import API
@@ -80,9 +81,22 @@ class Telegrinder[Dispatch: ABCDispatch = dp.Dispatch, Polling: ABCPolling = pg.
         if skip_updates:
             await self.drop_pending_updates()
 
+        semaphore = (
+            asyncio.Semaphore(self.polling.tasks_concurrency_limit)
+            if self.polling.tasks_concurrency_limit is not None
+            else None
+        )
+
+        async def process_update(update: typing.Any) -> None:
+            if semaphore is None:
+                await self.dispatch.feed(self.api, update)
+            else:
+                async with semaphore:
+                    await self.dispatch.feed(self.api, update)
+
         async for updates in self.polling.listen():
             for update in updates:
-                self.loop_wrapper.add_task(self.dispatch.feed(self.api, update))
+                self.loop_wrapper.add_task(process_update(update))
 
     def run_forever(self, *, offset: int | None = None, skip_updates: bool = False) -> None:
         logger.info("Running blocking polling (id={})", self.api.id)

@@ -41,6 +41,7 @@ class Polling(ABCPolling):
         "backoff",
         "timeout",
         "limit",
+        "tasks_concurrency_limit",
         "allowed_updates",
         "reconnect_after",
         "update_model",
@@ -67,6 +68,7 @@ class Polling(ABCPolling):
         timeout: int | float | datetime.timedelta | None = DEFAULT_TIMEOUT,
         offset: int = DEFAULT_OFFSET,
         limit: int | None = None,
+        tasks_concurrency_limit: int | None = None,
         include_updates: typing.Iterable[UpdateType] | None = None,
         exclude_updates: typing.Iterable[UpdateType] | None = None,
     ) -> None: ...
@@ -82,6 +84,7 @@ class Polling(ABCPolling):
         timeout: int | float | datetime.timedelta | None = ...,
         offset: int = ...,
         limit: int | None = ...,
+        tasks_concurrency_limit: int | None = ...,
         include_updates: typing.Iterable[UpdateType] | None = ...,
         exclude_updates: typing.Iterable[UpdateType] | None = ...,
     ) -> None: ...
@@ -97,6 +100,7 @@ class Polling(ABCPolling):
         timeout: int | float | datetime.timedelta | None = ...,
         offset: int = ...,
         limit: int | None = ...,
+        tasks_concurrency_limit: int | None = ...,
         include_updates: typing.Iterable[UpdateType] | None = ...,
         exclude_updates: typing.Iterable[UpdateType] | None = ...,
     ) -> None: ...
@@ -112,9 +116,12 @@ class Polling(ABCPolling):
         timeout: int | float | datetime.timedelta | None = DEFAULT_TIMEOUT,
         offset: int = DEFAULT_OFFSET,
         limit: int | None = None,
+        tasks_concurrency_limit: int | None = None,
         include_updates: typing.Iterable[UpdateType] | None = None,
         exclude_updates: typing.Iterable[UpdateType] | None = None,
     ) -> None:
+        if tasks_concurrency_limit is not None and tasks_concurrency_limit < 1:
+            raise ValueError("tasks_concurrency_limit must be a positive integer or None")
         self.api = api
         self.update_model = (
             typing.cast("type[Update]", BoundCuteMixin[update_model])
@@ -125,6 +132,7 @@ class Polling(ABCPolling):
         self.max_reconnects = int(compute_number(DEFAULT_MAX_RECONNECTS, max_reconnects, 0))
         self.timeout = timeout if isinstance(timeout, datetime.timedelta) else datetime.timedelta(seconds=timeout or 0)
         self.limit = None if limit is None else min(limit, MAX_LIMIT)
+        self.tasks_concurrency_limit = tasks_concurrency_limit
         self.offset = offset
         self.allowed_updates = self.get_allowed_updates(
             include_updates=set(include_updates) if include_updates is not None else None,
@@ -150,7 +158,7 @@ class Polling(ABCPolling):
     def __repr__(self) -> str:
         return (
             "<{}: api={!r}, update_model={!r}, running={}, offset={}, timeout={!r}, "
-            "limit={}, allowed_updates={!r}, max_reconnects={}, backoff={!r}>"
+            "limit={}, tasks_concurrency_limit={}, allowed_updates={!r}, max_reconnects={}, backoff={!r}>"
         ).format(
             fullname(self),
             self.api,
@@ -159,6 +167,7 @@ class Polling(ABCPolling):
             self.offset,
             self.timeout,
             self.limit,
+            self.tasks_concurrency_limit,
             self.allowed_updates,
             self.max_reconnects,
             self.backoff,
