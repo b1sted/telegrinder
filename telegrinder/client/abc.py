@@ -1,3 +1,4 @@
+import contextlib
 import dataclasses
 import typing
 from abc import ABC, abstractmethod
@@ -21,6 +22,27 @@ class Response[T = typing.Any]:
     status: HTTPStatus
 
 
+@typing.runtime_checkable
+class StreamingResponse(typing.Protocol):
+    @property
+    def status(self) -> HTTPStatus: ...
+
+    def __aiter__(self) -> typing.AsyncIterator[bytes]: ...
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class _BufferedStreamingResponse:
+    status: HTTPStatus
+    content: bytes
+
+    def __aiter__(self) -> typing.AsyncIterator[bytes]:
+        return self._iterate()
+
+    async def _iterate(self) -> typing.AsyncIterator[bytes]:
+        if self.content:
+            yield self.content
+
+
 class ABCClient(ABC):
     CONNECTION_TIMEOUT_ERRORS: tuple[type[BaseException], ...] = ()
     CLIENT_CONNECTION_ERRORS: tuple[type[BaseException], ...] = ()
@@ -40,6 +62,23 @@ class ABCClient(ABC):
         **kwargs: typing.Any,
     ) -> Response:
         pass
+
+    @contextlib.asynccontextmanager
+    async def request_stream(
+        self,
+        url: str,
+        method: str = "GET",
+        data: Data | None = None,
+        timeout: Timeout | None = None,
+        **kwargs: typing.Any,
+    ) -> typing.AsyncIterator[StreamingResponse]:
+        """Open a response as an async stream of chunks.
+
+        The default implementation falls back to `request()` for clients that do
+        not implement true streaming.
+        """
+        response = await self.request(url, method, data, timeout=timeout, **kwargs)
+        yield _BufferedStreamingResponse(response.status, response.content)
 
     @abstractmethod
     async def request_text(
@@ -129,4 +168,4 @@ class ABCClient(ABC):
         await self.close()
 
 
-__all__ = ("ABCClient", "Response")
+__all__ = ("ABCClient", "Response", "StreamingResponse")
