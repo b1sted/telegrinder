@@ -97,7 +97,7 @@ class WreqClient(ABCClient):
     def __init__(
         self,
         *,
-        request_version: wreq.Version = DEFAULT_REQUEST_HTTP_VERSION,
+        request_version: wreq.Version | None = None,
         request_zstd: bool = DEFAULT_ZSTD,
         request_gzip: bool = DEFAULT_GZIP,
         use_system_dns: bool = True,
@@ -112,7 +112,7 @@ class WreqClient(ABCClient):
         params.setdefault("connect_timeout", DEFAULT_CONNECTION_TIMEOUT)
         params.setdefault("read_timeout", DEFAULT_READ_TIMEOUT)
         params.setdefault("tls_verify", DEFAULT_VERIFY)
-        params.setdefault("http2_only", DEFAULT_HTTP2_ONLY)
+        http2_only = params.setdefault("http2_only", DEFAULT_HTTP2_ONLY)
         params.setdefault("zstd", DEFAULT_ZSTD)
         params.setdefault("gzip", DEFAULT_GZIP)
         params.setdefault("tcp_keepalive", DEFAULT_TCP_KEEPALIVE_TIME)
@@ -126,6 +126,9 @@ class WreqClient(ABCClient):
         params.setdefault("dns_options", DnsOptions(system_dns=use_system_dns))
         params.setdefault("tls_min_version", DEFAULT_TLS_MIN_VERSION)
         params.setdefault("tls_max_version", DEFAULT_TLS_MAX_VERSION)
+
+        if request_version is None and http2_only:
+            request_version = DEFAULT_REQUEST_HTTP_VERSION
 
         self._request_version = request_version
         self._request_zstd = request_zstd
@@ -159,7 +162,8 @@ class WreqClient(ABCClient):
         data: Data | None = None,
         **kwargs: typing.Unpack[Request],
     ) -> Response[wreq.Response]:
-        kwargs.setdefault("version", self._request_version)
+        if self._request_version is not None:
+            kwargs.setdefault("version", self._request_version)
         kwargs.setdefault("zstd", self._request_zstd)
         kwargs.setdefault("gzip", self._request_gzip)
 
