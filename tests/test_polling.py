@@ -6,7 +6,9 @@ from types import SimpleNamespace
 import pytest
 
 from telegrinder.bot.bot import Telegrinder
+from telegrinder.bot.dispatch.abc import ABCDispatch
 from telegrinder.bot.polling.polling import Polling
+from telegrinder.tools.loop_wrapper import LoopWrapper
 from telegrinder.types.objects import Update
 
 
@@ -97,8 +99,8 @@ async def test_run_polling_respects_tasks_concurrency_limit(api_instance, limit,
     bot = Telegrinder(
         api_instance,
         polling=polling,
-        dispatch=dispatch,
-        loop_wrapper=loop_wrapper,
+        dispatch=typing.cast("ABCDispatch", dispatch),
+        loop_wrapper=typing.cast("LoopWrapper", loop_wrapper),
         tasks_concurrency_limit=limit,
     )
 
