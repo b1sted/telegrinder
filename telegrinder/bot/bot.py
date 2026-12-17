@@ -17,13 +17,25 @@ TELEGRINDER_CONTEXT: typing.Final = TelegrinderContext()
 
 class Telegrinder[Dispatch: ABCDispatch = dp.Dispatch, Polling: ABCPolling = pg.Polling]:
     @typing.overload
-    def __init__(self, api: API) -> None: ...
+    def __init__(self, api: API, *, tasks_concurrency_limit: int | None = None) -> None: ...
 
     @typing.overload
-    def __init__(self, api: API, *, polling: Polling) -> None: ...
+    def __init__(
+        self,
+        api: API,
+        *,
+        polling: Polling,
+        tasks_concurrency_limit: int | None = None,
+    ) -> None: ...
 
     @typing.overload
-    def __init__(self, api: API, *, dispatch: Dispatch) -> None: ...
+    def __init__(
+        self,
+        api: API,
+        *,
+        dispatch: Dispatch,
+        tasks_concurrency_limit: int | None = None,
+    ) -> None: ...
 
     @typing.overload
     def __init__(
@@ -33,6 +45,7 @@ class Telegrinder[Dispatch: ABCDispatch = dp.Dispatch, Polling: ABCPolling = pg.
         polling: Polling = ...,
         dispatch: Dispatch = ...,
         loop_wrapper: LoopWrapper = ...,
+        tasks_concurrency_limit: int | None = ...,
     ) -> None: ...
 
     def __init__(
@@ -42,11 +55,15 @@ class Telegrinder[Dispatch: ABCDispatch = dp.Dispatch, Polling: ABCPolling = pg.
         dispatch: Dispatch | None = None,
         polling: Polling | None = None,
         loop_wrapper: LoopWrapper = TELEGRINDER_CONTEXT.loop_wrapper,
+        tasks_concurrency_limit: int | None = None,
     ) -> None:
+        if tasks_concurrency_limit is not None and tasks_concurrency_limit < 1:
+            raise ValueError("tasks_concurrency_limit must be a positive integer or None")
         self.api = api
         self.loop_wrapper = loop_wrapper
         self.dispatch = typing.cast("Dispatch", dispatch or dp.Dispatch())
         self.polling = typing.cast("Polling", polling or pg.Polling(api))
+        self.tasks_concurrency_limit = tasks_concurrency_limit
 
     def __repr__(self) -> str:
         return "<{}: api={!r}, dispatch={!r}, polling={!r}, loop_wrapper={!r}>".format(
@@ -82,9 +99,7 @@ class Telegrinder[Dispatch: ABCDispatch = dp.Dispatch, Polling: ABCPolling = pg.
             await self.drop_pending_updates()
 
         semaphore = (
-            asyncio.Semaphore(self.polling.tasks_concurrency_limit)
-            if self.polling.tasks_concurrency_limit is not None
-            else None
+            asyncio.Semaphore(self.tasks_concurrency_limit) if self.tasks_concurrency_limit is not None else None
         )
 
         async def process_update(update: typing.Any) -> None:

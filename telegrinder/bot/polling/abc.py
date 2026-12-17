@@ -9,7 +9,6 @@ if typing.TYPE_CHECKING:
 
 class ABCPolling(ABC):
     offset: int
-    tasks_concurrency_limit: int | None = None
 
     @abstractmethod
     async def get_updates(self) -> msgspec.Raw:

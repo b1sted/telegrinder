@@ -34,18 +34,23 @@ async def test_polling_stop_interrupts_listen(api_instance, monkeypatch):
     assert not polling.running
 
 
-def test_polling_defaults_are_long_polling_without_task_limit(api_instance):
+def test_polling_defaults_are_long_polling(api_instance):
     polling = Polling(api_instance)
 
     assert polling.timeout == datetime.timedelta(seconds=30)
     assert polling.limit is None
-    assert polling.tasks_concurrency_limit is None
+
+
+def test_telegrinder_tasks_concurrency_limit_defaults_to_none(api_instance):
+    bot = Telegrinder(api_instance)
+
+    assert bot.tasks_concurrency_limit is None
 
 
 @pytest.mark.parametrize("limit", [0, -1])
-def test_polling_rejects_non_positive_tasks_concurrency_limit(api_instance, limit):
+def test_telegrinder_rejects_non_positive_tasks_concurrency_limit(api_instance, limit):
     with pytest.raises(ValueError, match="tasks_concurrency_limit"):
-        Polling(api_instance, tasks_concurrency_limit=limit)
+        Telegrinder(api_instance, tasks_concurrency_limit=limit)
 
 
 @pytest.mark.asyncio()
@@ -86,10 +91,16 @@ async def test_run_polling_respects_tasks_concurrency_limit(api_instance, limit,
             if self.finished == 4:
                 self.all_done.set()
 
-    polling = _TestPolling(api_instance, timeout=0, tasks_concurrency_limit=limit)
+    polling = _TestPolling(api_instance, timeout=0)
     dispatch = _Dispatch()
     loop_wrapper = _LoopWrapper()
-    bot = Telegrinder(api_instance, polling=polling, dispatch=dispatch, loop_wrapper=loop_wrapper)
+    bot = Telegrinder(
+        api_instance,
+        polling=polling,
+        dispatch=dispatch,
+        loop_wrapper=loop_wrapper,
+        tasks_concurrency_limit=limit,
+    )
 
     await bot.run_polling()
     await asyncio.sleep(0)
