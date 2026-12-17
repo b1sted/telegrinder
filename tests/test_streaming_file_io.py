@@ -168,7 +168,7 @@ async def test_download_file_to_path_streams_to_disk(tmp_path: pathlib.Path):
 
 
 @pytest.mark.asyncio()
-async def test_download_file_still_returns_bytes(tmp_path: pathlib.Path):
+async def test_download_file_still_returns_bytes():
     payload = b"legacy download"
 
     async def handler(
@@ -188,6 +188,29 @@ async def test_download_file_still_returns_bytes(tmp_path: pathlib.Path):
             assert result
             assert type(result.unwrap()) is bytes
             assert result.unwrap() == payload
+        finally:
+            await api.http.close()
+
+
+@pytest.mark.asyncio()
+async def test_download_file_to_path_removes_partial_file_on_interrupt(tmp_path: pathlib.Path):
+    async def handler(
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        method: str,
+        path: str,
+        headers: dict[str, str],
+    ) -> None:
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 1048576\r\nConnection: close\r\n\r\n" + b"x" * 1024)
+        await writer.drain()
+
+    async with serve_http(handler) as base_url:
+        api = make_local_api(base_url)
+        try:
+            destination = tmp_path / "partial.bin"
+            with pytest.raises(Exception):
+                await api.download_file_to_path("documents/file.bin", destination)
+            assert not destination.exists()
         finally:
             await api.http.close()
 
@@ -282,12 +305,60 @@ async def test_upload_streaming_file_from_path(tmp_path: pathlib.Path):
 
 
 @pytest.mark.asyncio()
+async def test_upload_streaming_file_closes_source_on_interrupt():
+    class Source:
+        closed = False
+
+        def __iter__(self) -> typing.Iterator[bytes]:
+            while True:
+                yield b"x" * (64 * 1024)
+
+        def close(self) -> None:
+            self.closed = True
+
+    sources: list[Source] = []
+
+    def source_factory() -> Source:
+        sources.append(Source())
+        return sources[-1]
+
+    async def handler(
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        method: str,
+        path: str,
+        headers: dict[str, str],
+    ) -> None:
+        await reader.read(1024)
+
+    async with serve_http(handler) as base_url:
+        api = make_local_api(base_url)
+        try:
+            with pytest.raises(Exception):
+                await api.request(
+                    "sendDocument",
+                    data={
+                        "chat_id": 123,
+                        "document": InputFile.from_stream(
+                            "stream.bin",
+                            source_factory,
+                            length=16 * 1024 * 1024,
+                        ),
+                    },
+                )
+            assert sources
+            assert all(source.closed for source in sources)
+        finally:
+            await api.http.close()
+
+
+@pytest.mark.asyncio()
 async def test_upload_streaming_file_from_async_generator():
     block = bytes(range(256)) * 256  # 64 KiB
     expected = block * 16  # 1 MiB
     captured: dict[str, typing.Any] = {}
 
-    async def chunks() -> typing.AsyncGenerator[bytes, str]:
+    async def chunks() -> typing.AsyncIterator[bytes]:
         for _ in range(16):
             yield block
 
@@ -387,7 +458,7 @@ async def test_streaming_upload_memory_is_bounded(tmp_path: pathlib.Path):
         for _ in range(size // len(block)):
             file.write(block)
 
-    async def chunks() -> typing.AsyncGenerator[bytes, str]:
+    async def chunks() -> typing.AsyncIterator[bytes]:
         for _ in range(size // len(block)):
             yield block
 

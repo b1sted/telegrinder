@@ -151,9 +151,13 @@ class API(APIMethods):
             timeout=timeout,
         ) as response:
             if response.status.is_success:
-                with destination.open("wb") as file:
-                    async for chunk in response:
-                        file.write(chunk)
+                try:
+                    with destination.open("wb") as file:
+                        async for chunk in response:
+                            file.write(chunk)
+                except BaseException:
+                    destination.unlink(missing_ok=True)
+                    raise
                 return Ok(destination)
 
             error_content = b"".join([chunk async for chunk in response])

@@ -97,17 +97,29 @@ class WreqMultipartBuilder:
 
             async def stream_factory(
                 source_factory: typing.Callable[[], typing.Any] = factory,
-            ) -> typing.AsyncGenerator[bytes, str]:
+            ) -> typing.AsyncIterator[bytes]:
                 source = source_factory()
-                if hasattr(source, "__aiter__"):
-                    async for chunk in source:
-                        yield chunk
-                else:
-                    for chunk in source:
-                        yield chunk
+                try:
+                    if hasattr(source, "__aiter__"):
+                        async for chunk in source:
+                            yield chunk
+                    else:
+                        for chunk in source:
+                            yield chunk
+                finally:
+                    if hasattr(source, "aclose"):
+                        await source.aclose()
+                    elif hasattr(source, "close"):
+                        source.close()
 
             self.parts.append(
-                wreq.Part(name, stream_factory(), filename=filename, mime=mime, length=length),
+                wreq.Part(
+                    name,
+                    typing.cast("typing.AsyncGenerator[bytes, str]", stream_factory()),
+                    filename=filename,
+                    mime=mime,
+                    length=length,
+                ),
             )
             return
 
@@ -129,7 +141,9 @@ class WreqStreamingResponse:
 
     async def _iterate(self) -> typing.AsyncIterator[bytes]:
         async for chunk in self._streamer:
-            if isinstance(chunk, memoryview):
+            if isinstance(chunk, bytes):
+                yield chunk
+            elif isinstance(chunk, memoryview):
                 yield chunk.tobytes()
 
 
