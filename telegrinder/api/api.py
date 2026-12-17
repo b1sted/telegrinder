@@ -13,11 +13,12 @@ from telegrinder.api.retryer import APIRetryer, retryer
 from telegrinder.api.token import Token
 from telegrinder.client import ABCClient, WreqClient
 from telegrinder.tools.fullname import fullname
+from telegrinder.types.input_file import StreamingFile
 from telegrinder.types.methods import APIMethods, APIResult
 
 type JSON = str | int | float | bool | list[JSON] | dict[str, JSON] | None
 type Data = dict[str, typing.Any]
-type Files = dict[str, tuple[str, bytes]]
+type Files = dict[str, tuple[str, bytes | StreamingFile]]
 type APIRequestMethod[T: API, **P, R] = typing.Callable[
     typing.Concatenate[T, P],
     typing.Coroutine[typing.Any, typing.Any, Result[R, APIError]],
@@ -135,6 +136,40 @@ class API(APIMethods):
                 is_download_file=True,
             ),
         )
+
+    @retryer
+    async def download_file_to_path(
+        self,
+        file_path: str | pathlib.Path,
+        destination: str | pathlib.Path,
+        timeout: int | float | timedelta = DEFAULT_TIMEOUT,
+    ) -> APIResult[pathlib.Path]:
+        """Stream a file from Telegram into `destination` chunk by chunk."""
+        destination = pathlib.Path(destination)
+        async with self.http.request_stream(
+            url=f"{self.request_file_url}/{file_path}",
+            timeout=timeout,
+        ) as response:
+            if response.status.is_success:
+                try:
+                    with destination.open("wb") as file:
+                        async for chunk in response:
+                            file.write(chunk)
+                except BaseException:
+                    destination.unlink(missing_ok=True)
+                    raise
+                return Ok(destination)
+
+            error_content = b"".join([chunk async for chunk in response])
+            error = decoder.decode(error_content, type=APIResponse)
+            return Error(
+                APIError(
+                    code=error.error_code,
+                    error=error.description,
+                    data=error.parameters,
+                    is_download_file=True,
+                ),
+            )
 
     @retryer
     async def request(

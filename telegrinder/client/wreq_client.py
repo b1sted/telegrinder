@@ -1,3 +1,4 @@
+import contextlib
 import dataclasses
 import datetime
 import pathlib
@@ -12,9 +13,10 @@ from nodnod.utils.aio import awaitable_noop
 from wreq import DnsOptions, TlsVersion, exceptions, wreq
 
 from telegrinder.__meta__ import __version__
-from telegrinder.client.abc import ABCClient, Response
+from telegrinder.client.abc import ABCClient, Response, StreamingResponse
 from telegrinder.modules import json
 from telegrinder.tools.fullname import fullname
+from telegrinder.types.input_file import StreamingFile
 
 if typing.TYPE_CHECKING:
     from wreq.wreq import ClientConfig, Request
@@ -60,6 +62,7 @@ CONNECTION_POOL_MAX_SIZE: typing.Final = DEFAULT_CONNECTION_POOL_CONNECTIONS * 2
 DEFAULT_TLS_MIN_VERSION: typing.Final = TlsVersion.TLS_1_3
 DEFAULT_TLS_MAX_VERSION: typing.Final = DEFAULT_TLS_MIN_VERSION
 DEFAULT_REQUEST_HTTP_VERSION: typing.Final = wreq.Version.HTTP_2
+STREAM_READ_CHUNK_SIZE: typing.Final = 256 * 1024
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -74,10 +77,74 @@ class WreqMultipartBuilder:
         *,
         filename: str | None = None,
     ) -> None:
+        if isinstance(value, StreamingFile):
+            mime = value.mime
+            length = value.length
+            factory: typing.Callable[[], typing.Any]
+            if value.path is not None:
+                path = value.path
+                length = path.stat().st_size if length is None else length
+
+                def path_stream() -> typing.Iterator[bytes]:
+                    with path.open("rb") as file:
+                        while chunk := file.read(STREAM_READ_CHUNK_SIZE):
+                            yield chunk
+
+                factory = path_stream
+            else:
+                assert value.factory is not None
+                factory = value.factory
+
+            async def stream_factory(
+                source_factory: typing.Callable[[], typing.Any] = factory,
+            ) -> typing.AsyncIterator[bytes]:
+                source = source_factory()
+                try:
+                    if hasattr(source, "__aiter__"):
+                        async for chunk in source:
+                            yield chunk
+                    else:
+                        for chunk in source:
+                            yield chunk
+                finally:
+                    if hasattr(source, "aclose"):
+                        await source.aclose()
+                    elif hasattr(source, "close"):
+                        source.close()
+
+            self.parts.append(
+                wreq.Part(
+                    name,
+                    typing.cast("typing.AsyncGenerator[bytes, str]", stream_factory()),
+                    filename=filename,
+                    mime=mime,
+                    length=length,
+                ),
+            )
+            return
+
         self.parts.append(wreq.Part(name, value, filename=filename))
 
     def build(self) -> wreq.Multipart:
         return wreq.Multipart(*self.parts)
+
+
+class WreqStreamingResponse:
+    __slots__ = ("status", "_streamer")
+
+    def __init__(self, status: HTTPStatus, streamer: wreq.Streamer) -> None:
+        self.status = status
+        self._streamer = streamer
+
+    def __aiter__(self) -> typing.AsyncIterator[bytes]:
+        return self._iterate()
+
+    async def _iterate(self) -> typing.AsyncIterator[bytes]:
+        async for chunk in self._streamer:
+            if isinstance(chunk, bytes):
+                yield chunk
+            elif isinstance(chunk, memoryview):
+                yield chunk.tobytes()
 
 
 class WreqClient(ABCClient):
@@ -155,6 +222,34 @@ class WreqClient(ABCClient):
     def multipart_form_builder(cls) -> WreqMultipartBuilder:
         return WreqMultipartBuilder()
 
+    def _prepare_request(
+        self,
+        method: Method,
+        data: Data | None,
+        kwargs: typing.Any,
+    ) -> tuple[wreq.Method, dict[str, typing.Any]]:
+        request_kwargs = dict(kwargs)
+        if self._request_version is not None:
+            request_kwargs.setdefault("version", self._request_version)
+        request_kwargs.setdefault("zstd", self._request_zstd)
+        request_kwargs.setdefault("gzip", self._request_gzip)
+
+        if isinstance(timeout := request_kwargs.get("timeout"), int | float):
+            request_kwargs["timeout"] = datetime.timedelta(seconds=timeout)
+
+        if data is not None:
+            if isinstance(data, wreq.Multipart):
+                request_kwargs["multipart"] = data
+            elif isinstance(data, typing.Mapping):
+                request_kwargs["json"] = data
+            else:
+                request_kwargs["body"] = data
+
+        if (json_body := request_kwargs.pop("json", None)) is not None:
+            request_kwargs["body"] = json.dumpb(json_body) if not isinstance(json_body, bytes) else json_body
+
+        return _METHODS_MAP[method], request_kwargs
+
     async def request(
         self,
         url: str,
@@ -162,31 +257,28 @@ class WreqClient(ABCClient):
         data: Data | None = None,
         **kwargs: typing.Unpack[Request],
     ) -> Response[wreq.Response]:
-        if self._request_version is not None:
-            kwargs.setdefault("version", self._request_version)
-        kwargs.setdefault("zstd", self._request_zstd)
-        kwargs.setdefault("gzip", self._request_gzip)
-
-        if isinstance(timeout := kwargs.get("timeout"), int | float):
-            kwargs["timeout"] = datetime.timedelta(seconds=timeout)
-
-        if data is not None:
-            if isinstance(data, wreq.Multipart):
-                kwargs["multipart"] = data
-            elif isinstance(data, typing.Mapping):
-                kwargs["json"] = data
-            else:
-                kwargs["body"] = data
-
-        if (json_body := kwargs.pop("json", None)) is not None:
-            kwargs["body"] = json.dumpb(json_body) if not isinstance(json_body, bytes) else json_body
-
-        async with self._client.request(method=_METHODS_MAP[method], url=url, **kwargs) as response:
+        request_method, request_kwargs = self._prepare_request(method, data, kwargs)
+        async with self._client.request(method=request_method, url=url, **request_kwargs) as response:
             return Response(
                 response=response,
                 content=(await response.bytes()).tobytes(),
                 status=HTTPStatus(response.status.as_int()),
             )
+
+    @contextlib.asynccontextmanager
+    async def request_stream(
+        self,
+        url: str,
+        method: Method = "GET",
+        data: Data | None = None,
+        **kwargs: typing.Unpack[Request],
+    ) -> typing.AsyncIterator[StreamingResponse]:
+        request_method, request_kwargs = self._prepare_request(method, data, kwargs)
+        async with (
+            self._client.request(method=request_method, url=url, **request_kwargs) as response,
+            response.stream() as streamer,
+        ):
+            yield WreqStreamingResponse(HTTPStatus(response.status.as_int()), streamer)
 
     async def request_text(
         self,
@@ -229,4 +321,4 @@ class WreqClient(ABCClient):
         return awaitable_noop()
 
 
-__all__ = ("WreqClient", "WreqMultipartBuilder")
+__all__ = ("WreqClient", "WreqMultipartBuilder", "WreqStreamingResponse")
